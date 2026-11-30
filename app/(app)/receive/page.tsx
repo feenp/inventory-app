@@ -1,14 +1,11 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { validateLotNumber } from "@/lib/utils";
-import { fetchProductSortById, sortByProductId } from "@/lib/productOrder";
 
 interface Product { id: string; name: string; standard_price: number | null }
 interface LotItem { lot_number: string }
 
 export default function ReceivePage() {
-  const supabase = createClient();
   const [products, setProducts] = useState<Product[]>([]);
   const [lots, setLots] = useState<LotItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -23,19 +20,19 @@ export default function ReceivePage() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [{ data: prods }, { data: ls }, sortMap] = await Promise.all([
-      supabase.from("products").select("id, name, standard_price").is("deleted_at", null).order("name"),
-      supabase.from("lots").select("lot_number").is("deleted_at", null),
-      fetchProductSortById(supabase),
+    const [prodsRes, lotsRes] = await Promise.all([
+      fetch("/api/products"),
+      fetch("/api/lots"),
     ]);
-    setProducts(sortByProductId((prods ?? []) as Product[], sortMap, p => p.id, p => p.name));
-    setLots((ls ?? []) as LotItem[]);
+    const { products: prods } = await prodsRes.json();
+    const { lots: ls } = await lotsRes.json();
+    setProducts(prods ?? []);
+    setLots(ls ?? []);
     setLoading(false);
-  }, [supabase]);
+  }, []);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
-  // Auto-suggest lot number
   useEffect(() => {
     if (!rcvProduct || !rcvDate) return;
     const d = new Date(rcvDate);
@@ -59,26 +56,28 @@ export default function ReceivePage() {
     if (!rcvBoxes || parseInt(rcvBoxes) < 1) return setRcvError("กรุณากรอกจำนวนกล่อง");
     if (!rcvLotNum.trim()) return setRcvError("กรุณากรอกเลขล็อต");
 
-    const { data: existing } = await supabase.from("lots").select("id").eq("lot_number", rcvLotNum.trim()).single();
+    // Check for duplicate lot number
+    const checkRes = await fetch(`/api/lots?lot_number=${encodeURIComponent(rcvLotNum.trim())}`);
+    const { lot: existing } = await checkRes.json();
     if (existing) return setRcvError("เลขล็อตนี้มีในระบบแล้ว");
 
     setRcvSaving(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    const { data: lot, error } = await supabase.from("lots").insert({
-      lot_number: rcvLotNum.trim(),
-      product_id: rcvProduct,
-      date_received: rcvDate,
-      boxes_received: parseInt(rcvBoxes),
-    }).select("id").single();
-
-    if (error) { setRcvError(error.message); setRcvSaving(false); return; }
-
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "create", entity_type: "lot",
-      entity_id: lot.id, entity_label: rcvLotNum.trim(),
-      after_data: { lot_number: rcvLotNum.trim(), product_id: rcvProduct, date_received: rcvDate, boxes_received: parseInt(rcvBoxes) },
+    const res = await fetch("/api/lots", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lot_number: rcvLotNum.trim(),
+        product_id: rcvProduct,
+        date_received: rcvDate,
+        boxes_received: parseInt(rcvBoxes),
+      }),
     });
+    if (!res.ok) {
+      const { error } = await res.json();
+      setRcvError(error ?? "เกิดข้อผิดพลาด");
+      setRcvSaving(false);
+      return;
+    }
 
     setRcvSuccess(`บันทึกล็อต ${rcvLotNum} สำเร็จ`);
     setRcvLotNum(""); setRcvBoxes(""); setRcvSaving(false);

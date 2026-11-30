@@ -1,15 +1,15 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { formatBaht } from "@/lib/utils";
 import ColumnOrderPicker, { type ColDef } from "@/components/ColumnOrderPicker";
-import { fetchProductSortById, sortByProductId } from "@/lib/productOrder";
+import { sortByProductId } from "@/lib/productOrder";
 
 interface Product {
   id: string;
   name: string;
   standard_price: number | null;
   low_stock_threshold: number | null;
+  sort_order: number | null;
 }
 interface PaymentChannel { id: string; name: string }
 
@@ -22,17 +22,13 @@ const PRODUCTS_DEFAULT_ORDER = PRODUCTS_COLS.map(c => c.key);
 const PRODUCTS_LS_KEY = "inv_products_cols";
 
 export default function PricesPage() {
-  const supabase = createClient();
   const [products, setProducts] = useState<Product[]>([]);
   const [channels, setChannels] = useState<PaymentChannel[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingOrder, setSavingOrder] = useState(false);
 
-  // Row drag-and-drop state
   const [dragRowIdx, setDragRowIdx] = useState<number | null>(null);
   const [overRowIdx, setOverRowIdx] = useState<number | null>(null);
-
-  // Column ordering
   const [prodsColOrder, setProdsColOrder] = useState<string[]>(PRODUCTS_DEFAULT_ORDER);
 
   useEffect(() => {
@@ -56,48 +52,46 @@ export default function PricesPage() {
     try { localStorage.removeItem(PRODUCTS_LS_KEY); } catch {}
   }
 
-  // Add product
   const [newProductName, setNewProductName] = useState("");
   const [newProductPrice, setNewProductPrice] = useState("");
   const [addProductError, setAddProductError] = useState<string | null>(null);
   const [addingProduct, setAddingProduct] = useState(false);
 
-  // Inline edits
   const [editingProduct, setEditingProduct] = useState<string | null>(null);
   const [editPrice, setEditPrice] = useState("");
   const [editThreshold, setEditThreshold] = useState("");
   const [editProductSaving, setEditProductSaving] = useState(false);
 
-  // Payment channels
   const [newChannelName, setNewChannelName] = useState("");
   const [addChannelError, setAddChannelError] = useState<string | null>(null);
   const [addingChannel, setAddingChannel] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [{ data: prods }, { data: chans }, sortMap] = await Promise.all([
-      supabase.from("products")
-        .select("id, name, standard_price, low_stock_threshold")
-        .is("deleted_at", null)
-        .order("name"),
-      supabase.from("payment_channels").select("id, name").is("deleted_at", null).order("name"),
-      fetchProductSortById(supabase),
+    const [prodsRes, chansRes] = await Promise.all([
+      fetch("/api/products"),
+      fetch("/api/payment-channels"),
     ]);
-    const rawProds = (prods ?? []) as Product[];
-    setProducts(sortByProductId(rawProds, sortMap, p => p.id, p => p.name));
+    const { products: prods } = await prodsRes.json();
+    const { channels: chans } = await chansRes.json();
+    const sortMap: Record<string, number> = {};
+    for (const p of (prods ?? []) as Product[]) {
+      if (p.sort_order != null) sortMap[p.id] = p.sort_order;
+    }
+    setProducts(sortByProductId((prods ?? []) as Product[], sortMap, p => p.id, p => p.name));
     setChannels((chans ?? []) as PaymentChannel[]);
     setLoading(false);
-  }, [supabase]);
+  }, []);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
   async function batchSaveSortOrder(ordered: Product[]) {
     setSavingOrder(true);
-    await Promise.all(
-      ordered.map((p, i) =>
-        supabase.from("products").update({ sort_order: (i + 1) * 10 }).eq("id", p.id)
-      )
-    );
+    await fetch("/api/products/sort", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: ordered.map((p, i) => ({ id: p.id, sort_order: (i + 1) * 10 })) }),
+    });
     setSavingOrder(false);
   }
 
@@ -123,18 +117,16 @@ export default function PricesPage() {
     setAddProductError(null);
     if (!newProductName.trim()) return setAddProductError("กรุณากรอกชื่อสินค้า");
     setAddingProduct(true);
-    const { data: { user } } = await supabase.auth.getUser();
     const price = newProductPrice ? parseFloat(newProductPrice) : null;
-    const { data, error } = await supabase.from("products").insert({
-      name: newProductName.trim(), standard_price: price,
-    }).select("id").single();
-    if (error) { setAddProductError(error.message); setAddingProduct(false); return; }
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "create", entity_type: "product",
-      entity_id: data.id, entity_label: newProductName.trim(),
-      after_data: { name: newProductName.trim(), standard_price: price },
+    const res = await fetch("/api/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newProductName.trim(), standard_price: price }),
     });
+    if (!res.ok) {
+      const { error } = await res.json();
+      setAddProductError(error); setAddingProduct(false); return;
+    }
     setNewProductName(""); setNewProductPrice(""); setAddingProduct(false); fetchData();
   }
 
@@ -146,29 +138,18 @@ export default function PricesPage() {
 
   async function deleteProduct(p: Product) {
     if (!confirm(`ซ่อนสินค้า "${p.name}" ?\nข้อมูลล็อตและออเดอร์ที่เกี่ยวข้องจะยังคงอยู่`)) return;
-    const { data: { user } } = await supabase.auth.getUser();
-    await supabase.from("products").update({ deleted_at: new Date().toISOString() }).eq("id", p.id);
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "delete", entity_type: "product",
-      entity_id: p.id, entity_label: p.name,
-      before_data: { name: p.name, standard_price: p.standard_price },
-    });
+    await fetch(`/api/products/${p.id}`, { method: "DELETE" });
     fetchData();
   }
 
   async function saveProduct(p: Product) {
     setEditProductSaving(true);
-    const { data: { user } } = await supabase.auth.getUser();
     const price = editPrice ? parseFloat(editPrice) : null;
     const threshold = editThreshold ? parseInt(editThreshold) : null;
-    await supabase.from("products").update({ standard_price: price, low_stock_threshold: threshold }).eq("id", p.id);
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "edit", entity_type: "product",
-      entity_id: p.id, entity_label: p.name,
-      before_data: { standard_price: p.standard_price, low_stock_threshold: p.low_stock_threshold },
-      after_data: { standard_price: price, low_stock_threshold: threshold },
+    await fetch(`/api/products/${p.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ standard_price: price, low_stock_threshold: threshold }),
     });
     setEditingProduct(null); setEditProductSaving(false); fetchData();
   }
@@ -177,14 +158,21 @@ export default function PricesPage() {
     setAddChannelError(null);
     if (!newChannelName.trim()) return setAddChannelError("กรุณากรอกชื่อช่องทาง");
     setAddingChannel(true);
-    const { error } = await supabase.from("payment_channels").insert({ name: newChannelName.trim() });
-    if (error) { setAddChannelError(error.message); setAddingChannel(false); return; }
+    const res = await fetch("/api/payment-channels", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newChannelName.trim() }),
+    });
+    if (!res.ok) {
+      const { error } = await res.json();
+      setAddChannelError(error); setAddingChannel(false); return;
+    }
     setNewChannelName(""); setAddingChannel(false); fetchData();
   }
 
   async function deleteChannel(c: PaymentChannel) {
     if (!confirm(`ลบช่องทาง "${c.name}" ?`)) return;
-    await supabase.from("payment_channels").update({ deleted_at: new Date().toISOString() }).eq("id", c.id);
+    await fetch(`/api/payment-channels/${c.id}`, { method: "DELETE" });
     fetchData();
   }
 
@@ -241,7 +229,6 @@ export default function PricesPage() {
         <table className="w-full">
           <thead className="bg-gray-100">
             <tr>
-              {/* Drag handle column header */}
               <th className="w-8 px-2 py-2.5"></th>
               {prodsColOrder.map(key => {
                 const col = PRODUCTS_COLS.find(c => c.key === key)!;
@@ -270,7 +257,6 @@ export default function PricesPage() {
                   ${dragRowIdx === i ? "opacity-40" : ""}
                 `}
               >
-                {/* Drag handle */}
                 <td className="w-8 px-2 py-3 cursor-grab select-none text-center text-gray-300 hover:text-gray-500">
                   <svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor">
                     <circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/>

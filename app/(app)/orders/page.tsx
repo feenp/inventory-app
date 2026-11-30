@@ -1,4 +1,4 @@
-import { createClient } from "@/lib/supabase/server";
+import { sql } from "@/lib/db";
 import OrdersTable from "./OrdersTable";
 
 export default async function OrdersPage({
@@ -7,13 +7,11 @@ export default async function OrdersPage({
   searchParams: Promise<Record<string, string | undefined>>;
 }) {
   const params = await searchParams;
-  const supabase = await createClient();
 
-  const { data: customers } = await supabase
-    .from("customers").select("id, name").is("deleted_at", null).order("name");
-
-  const { data: products } = await supabase
-    .from("products").select("id, name").is("deleted_at", null).order("name");
+  const [customers, products] = await Promise.all([
+    sql`SELECT id, name FROM customers WHERE deleted_at IS NULL ORDER BY name`,
+    sql`SELECT id, name FROM products WHERE deleted_at IS NULL ORDER BY name`,
+  ]);
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
@@ -24,8 +22,8 @@ export default async function OrdersPage({
         </a>
       </div>
       <OrdersTable
-        customers={customers ?? []}
-        products={products ?? []}
+        customers={customers as { id: string; name: string }[]}
+        products={products as { id: string; name: string }[]}
         initialPaid={params.paid}
         initialSearch={params.search}
       />

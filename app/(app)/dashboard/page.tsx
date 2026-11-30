@@ -1,84 +1,75 @@
-import { createClient } from "@/lib/supabase/server";
+import { sql } from "@/lib/db";
 import { formatBaht, formatDateTH } from "@/lib/utils";
+import { buildSortMapById, sortByProductId } from "@/lib/productOrder";
 import Link from "next/link";
-import { fetchProductSortById, sortByProductId } from "@/lib/productOrder";
 
 export default async function DashboardPage() {
-  const supabase = await createClient();
-
   const today = new Date();
   const todayStr = today.toISOString().slice(0, 10);
   const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10);
 
-  // Today's orders
-  const { data: todayOrders } = await supabase
-    .from("orders")
-    .select("*, customer:customers(name), order_lines(quantity, unit_price)")
-    .eq("order_date", todayStr)
-    .is("deleted_at", null)
-    .order("created_at", { ascending: false });
-
-  // This month's orders
-  const { data: monthOrders } = await supabase
-    .from("orders")
-    .select("*, order_lines(quantity, unit_price)")
-    .gte("order_date", firstOfMonth)
-    .lte("order_date", todayStr)
-    .is("deleted_at", null);
-
-  // All unpaid orders (for balance)
-  const { data: unpaidOrders } = await supabase
-    .from("orders")
-    .select("*, customer:customers(name), order_lines(quantity, unit_price)")
-    .eq("is_paid", false)
-    .is("deleted_at", null);
-
-  // Low stock products + sort order
-  const [{ data: stockData }, productSortMap] = await Promise.all([
-    supabase.from("product_stock").select("*"),
-    fetchProductSortById(supabase),
+  const [todayOrders, monthOrders, unpaidOrders, stockData, products] = await Promise.all([
+    sql`
+      SELECT o.id, o.order_number, o.is_paid, c.name AS customer_name,
+             COALESCE(SUM(ol.quantity * ol.unit_price), 0) AS total
+      FROM orders o
+      JOIN customers c ON c.id = o.customer_id
+      LEFT JOIN order_lines ol ON ol.order_id = o.id
+      WHERE o.order_date = ${todayStr} AND o.deleted_at IS NULL
+      GROUP BY o.id, o.order_number, o.is_paid, c.name
+      ORDER BY o.created_at DESC
+    `,
+    sql`
+      SELECT o.id, COALESCE(SUM(ol.quantity * ol.unit_price), 0) AS total
+      FROM orders o
+      LEFT JOIN order_lines ol ON ol.order_id = o.id
+      WHERE o.order_date >= ${firstOfMonth} AND o.order_date <= ${todayStr} AND o.deleted_at IS NULL
+      GROUP BY o.id
+    `,
+    sql`
+      SELECT o.id, o.customer_id, c.name AS customer_name,
+             COALESCE(SUM(ol.quantity * ol.unit_price), 0) AS total
+      FROM orders o
+      JOIN customers c ON c.id = o.customer_id
+      LEFT JOIN order_lines ol ON ol.order_id = o.id
+      WHERE o.is_paid = false AND o.deleted_at IS NULL
+      GROUP BY o.id, o.customer_id, c.name
+    `,
+    sql`SELECT product_id, name, total_remaining, low_stock_threshold, sort_order FROM product_stock`,
+    sql`SELECT id, sort_order FROM products WHERE deleted_at IS NULL`,
   ]);
 
-  // Last 7 days sales (one entry per day)
+  // Last 7 days
   const last7Days: { date: string; total: number }[] = [];
   for (let i = 6; i >= 0; i--) {
     const d = new Date(today);
     d.setDate(d.getDate() - i);
     const ds = d.toISOString().slice(0, 10);
-    const { data: dayOrders } = await supabase
-      .from("orders")
-      .select("order_lines(quantity, unit_price)")
-      .eq("order_date", ds)
-      .is("deleted_at", null);
-    const total = dayOrders?.reduce((sum: number, o: { order_lines: { quantity: number; unit_price: number }[] }) =>
-      sum + o.order_lines.reduce((s, l) => s + l.quantity * l.unit_price, 0), 0) ?? 0;
-    last7Days.push({ date: ds, total });
+    const rows = await sql`
+      SELECT COALESCE(SUM(ol.quantity * ol.unit_price), 0) AS total
+      FROM orders o
+      LEFT JOIN order_lines ol ON ol.order_id = o.id
+      WHERE o.order_date = ${ds} AND o.deleted_at IS NULL
+    `;
+    last7Days.push({ date: ds, total: Number(rows[0]?.total ?? 0) });
   }
 
-  // Compute totals
-  const todaySales = todayOrders?.reduce((sum: number, o) =>
-    sum + (o.order_lines as {quantity:number;unit_price:number}[]).reduce((s, l) => s + l.quantity * l.unit_price, 0), 0) ?? 0;
-  const monthSales = monthOrders?.reduce((sum: number, o) =>
-    sum + (o.order_lines as {quantity:number;unit_price:number}[]).reduce((s, l) => s + l.quantity * l.unit_price, 0), 0) ?? 0;
-  const totalUnpaid = unpaidOrders?.reduce((sum: number, o) =>
-    sum + (o.order_lines as {quantity:number;unit_price:number}[]).reduce((s, l) => s + l.quantity * l.unit_price, 0), 0) ?? 0;
+  const todaySales = todayOrders.reduce((s, o) => s + Number(o.total), 0);
+  const monthSales = monthOrders.reduce((s, o) => s + Number(o.total), 0);
+  const totalUnpaid = unpaidOrders.reduce((s, o) => s + Number(o.total), 0);
 
-  // Unpaid by customer
   const unpaidByCustomer: Record<string, { name: string; total: number }> = {};
-  for (const o of unpaidOrders ?? []) {
-    const cid = o.customer_id;
-    const cname = (o.customer as {name:string})?.name ?? "ไม่ระบุ";
-    const amount = (o.order_lines as {quantity:number;unit_price:number}[]).reduce((s, l) => s + l.quantity * l.unit_price, 0);
-    if (!unpaidByCustomer[cid]) unpaidByCustomer[cid] = { name: cname, total: 0 };
-    unpaidByCustomer[cid].total += amount;
+  for (const o of unpaidOrders) {
+    const cid = o.customer_id as string;
+    if (!unpaidByCustomer[cid]) unpaidByCustomer[cid] = { name: o.customer_name as string, total: 0 };
+    unpaidByCustomer[cid].total += Number(o.total);
   }
   const unpaidList = Object.values(unpaidByCustomer).sort((a, b) => b.total - a.total).slice(0, 10);
 
-  // Low stock alerts — sorted by global product order
-  const lowStockUnsorted = (stockData ?? []).filter(p =>
-    p.low_stock_threshold !== null && p.total_remaining <= p.low_stock_threshold
-  );
-  const lowStock = sortByProductId(lowStockUnsorted, productSortMap, p => p.product_id, p => p.name);
+  const sortMap = buildSortMapById(products as { id: string; sort_order: number | null }[]);
+  const lowStockUnsorted = (stockData as { product_id: string; name: string; total_remaining: number; low_stock_threshold: number | null }[])
+    .filter(p => p.low_stock_threshold !== null && p.total_remaining <= p.low_stock_threshold);
+  const lowStock = sortByProductId(lowStockUnsorted, sortMap, p => p.product_id, p => p.name);
 
   const maxBar = Math.max(...last7Days.map(d => d.total), 1);
 
@@ -86,16 +77,14 @@ export default async function DashboardPage() {
     <div className="p-6 max-w-7xl mx-auto">
       <h1 className="text-2xl font-bold text-gray-800 mb-6">แดชบอร์ด</h1>
 
-      {/* Summary cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        <StatCard title="ยอดขายวันนี้" value={`฿${formatBaht(todaySales)}`} sub={`${todayOrders?.length ?? 0} ออเดอร์`} color="blue" />
-        <StatCard title="ยอดขายเดือนนี้" value={`฿${formatBaht(monthSales)}`} sub={`${monthOrders?.length ?? 0} ออเดอร์`} color="green" />
-        <StatCard title="ยอดค้างชำระรวม" value={`฿${formatBaht(totalUnpaid)}`} sub={`${unpaidOrders?.length ?? 0} ออเดอร์`} color="yellow" />
+        <StatCard title="ยอดขายวันนี้" value={`฿${formatBaht(todaySales)}`} sub={`${todayOrders.length} ออเดอร์`} color="blue" />
+        <StatCard title="ยอดขายเดือนนี้" value={`฿${formatBaht(monthSales)}`} sub={`${monthOrders.length} ออเดอร์`} color="green" />
+        <StatCard title="ยอดค้างชำระรวม" value={`฿${formatBaht(totalUnpaid)}`} sub={`${unpaidOrders.length} ออเดอร์`} color="yellow" />
         <StatCard title="สต็อคใกล้หมด" value={String(lowStock.length)} sub="รายการ" color={lowStock.length > 0 ? "red" : "gray"} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-        {/* 7-day bar chart */}
         <div className="lg:col-span-2 bg-white rounded-xl border border-gray-200 p-5">
           <h2 className="font-semibold text-gray-700 mb-4">ยอดขาย 7 วันล่าสุด</h2>
           <div className="flex items-end gap-2 h-32">
@@ -103,15 +92,12 @@ export default async function DashboardPage() {
               const h = maxBar > 0 ? (total / maxBar) * 100 : 0;
               const isToday = date === todayStr;
               const d = new Date(date);
-              const label = `${d.getDate()}/${d.getMonth()+1}`;
+              const label = `${d.getDate()}/${d.getMonth() + 1}`;
               return (
                 <div key={date} className="flex-1 flex flex-col items-center gap-1">
                   <div className="w-full flex flex-col justify-end" style={{ height: "96px" }}>
-                    <div
-                      className={`w-full rounded-t transition-all ${isToday ? "bg-blue-500" : "bg-blue-200"}`}
-                      style={{ height: `${Math.max(h, 2)}%` }}
-                      title={`฿${formatBaht(total)}`}
-                    />
+                    <div className={`w-full rounded-t transition-all ${isToday ? "bg-blue-500" : "bg-blue-200"}`}
+                      style={{ height: `${Math.max(h, 2)}%` }} title={`฿${formatBaht(total)}`} />
                   </div>
                   <div className={`text-xs ${isToday ? "font-bold text-blue-600" : "text-gray-500"}`}>{label}</div>
                 </div>
@@ -120,7 +106,6 @@ export default async function DashboardPage() {
           </div>
         </div>
 
-        {/* Low stock alerts */}
         <div className="bg-white rounded-xl border border-gray-200 p-5">
           <h2 className="font-semibold text-gray-700 mb-4">⚠️ สต็อคใกล้หมด / หมด</h2>
           {lowStock.length === 0 ? (
@@ -142,7 +127,6 @@ export default async function DashboardPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Unpaid by customer */}
         <div className="bg-white rounded-xl border border-gray-200 p-5">
           <h2 className="font-semibold text-gray-700 mb-4">ยอดค้างชำระตามลูกค้า</h2>
           {unpaidList.length === 0 ? (
@@ -160,30 +144,26 @@ export default async function DashboardPage() {
           <Link href="/orders?paid=false" className="text-xs text-blue-500 hover:underline mt-3 block">ดูออเดอร์ค้างชำระ →</Link>
         </div>
 
-        {/* Today's orders */}
         <div className="bg-white rounded-xl border border-gray-200 p-5">
           <h2 className="font-semibold text-gray-700 mb-4">ออเดอร์วันนี้</h2>
-          {!todayOrders?.length ? (
+          {!todayOrders.length ? (
             <p className="text-sm text-gray-400">ยังไม่มีออเดอร์วันนี้</p>
           ) : (
             <div className="space-y-2">
-              {todayOrders.slice(0, 8).map(o => {
-                const total = (o.order_lines as {quantity:number;unit_price:number}[]).reduce((s, l) => s + l.quantity * l.unit_price, 0);
-                return (
-                  <div key={o.id} className="flex items-center justify-between text-sm">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-gray-500 text-xs font-mono shrink-0">{o.order_number}</span>
-                      <span className="text-gray-700 truncate">{(o.customer as {name:string})?.name}</span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0 ml-2">
-                      <span className="font-medium">฿{formatBaht(total)}</span>
-                      <span className={`text-xs px-1.5 py-0.5 rounded-full ${o.is_paid ? "bg-green-100 text-green-700" : "bg-red-100 text-red-600"}`}>
-                        {o.is_paid ? "ชำระแล้ว" : "ค้าง"}
-                      </span>
-                    </div>
+              {todayOrders.slice(0, 8).map(o => (
+                <div key={o.id as string} className="flex items-center justify-between text-sm">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-gray-500 text-xs font-mono shrink-0">{o.order_number as string}</span>
+                    <span className="text-gray-700 truncate">{o.customer_name as string}</span>
                   </div>
-                );
-              })}
+                  <div className="flex items-center gap-2 shrink-0 ml-2">
+                    <span className="font-medium">฿{formatBaht(Number(o.total))}</span>
+                    <span className={`text-xs px-1.5 py-0.5 rounded-full ${o.is_paid ? "bg-green-100 text-green-700" : "bg-red-100 text-red-600"}`}>
+                      {o.is_paid ? "ชำระแล้ว" : "ค้าง"}
+                    </span>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
           <Link href="/orders/new" className="text-xs text-blue-500 hover:underline mt-3 block">+ บันทึกออเดอร์ใหม่</Link>

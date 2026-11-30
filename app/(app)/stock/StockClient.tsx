@@ -1,12 +1,10 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { formatDateTH } from "@/lib/utils";
 import type { LotRemaining, ProductStock, StockAdjustment } from "@/lib/types";
 import { ADJUSTMENT_REASONS } from "@/lib/types";
 import { exportAsTableImage, type TableExportCol, todayString } from "@/lib/exportImage";
 import ColumnOrderPicker, { type ColDef } from "@/components/ColumnOrderPicker";
-import { fetchProductSortById, sortByProductId } from "@/lib/productOrder";
 
 interface Product { id: string; name: string; standard_price: number | null }
 
@@ -24,7 +22,6 @@ const LOTS_DEFAULT_ORDER = LOTS_COLS.map(c => c.key);
 const LOTS_LS_KEY = "inv_lots_cols";
 
 export default function StockClient({ products }: { products: Product[] }) {
-  const supabase = createClient();
   const [productStock, setProductStock] = useState<ProductStock[]>([]);
   const [lots, setLots] = useState<LotRemaining[]>([]);
   const [recentAdjustments, setRecentAdjustments] = useState<StockAdjustment[]>([]);
@@ -33,7 +30,6 @@ export default function StockClient({ products }: { products: Product[] }) {
   const [tab, setTab] = useState<"summary" | "lots" | "adjust">("summary");
   const [hideEmptyLots, setHideEmptyLots] = useState(true);
 
-  // Column ordering (lots tab)
   const [lotsColOrder, setLotsColOrder] = useState<string[]>(LOTS_DEFAULT_ORDER);
 
   useEffect(() => {
@@ -57,11 +53,9 @@ export default function StockClient({ products }: { products: Product[] }) {
     try { localStorage.removeItem(LOTS_LS_KEY); } catch {}
   }
 
-  // Lots search/filter
   const [lotSearch, setLotSearch] = useState("");
   const [lotProductFilter, setLotProductFilter] = useState("");
 
-  // Adjust form
   const [adjLotNum, setAdjLotNum] = useState("");
   const [adjLotId, setAdjLotId] = useState("");
   const [adjLotInfo, setAdjLotInfo] = useState<{ product_name: string; remaining: number } | null>(null);
@@ -76,41 +70,30 @@ export default function StockClient({ products }: { products: Product[] }) {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [{ data: ps }, { data: ls }, { data: adj }, sortMap] = await Promise.all([
-      supabase.from("product_stock").select("*").order("name"),
-      supabase.from("lot_remaining").select("*, product:products(name, standard_price)").is("deleted_at", null).order("date_received", { ascending: false }),
-      supabase.from("stock_adjustments").select("*, lot:lots(lot_number, product:products(name))").order("created_at", { ascending: false }).limit(30),
-      fetchProductSortById(supabase),
-    ]);
-    const rawStock = (ps as unknown as ProductStock[]) ?? [];
-    setProductStock(sortByProductId(rawStock, sortMap, p => p.product_id, p => p.name));
-    setLots((ls as unknown as LotRemaining[]) ?? []);
-    setRecentAdjustments((adj as unknown as StockAdjustment[]) ?? []);
+    const res = await fetch("/api/stock");
+    const { productStock: ps, lots: ls, recentAdjustments: adj } = await res.json();
+    setProductStock(ps ?? []);
+    setLots(ls ?? []);
+    setRecentAdjustments(adj ?? []);
     setLoading(false);
-  }, [supabase]);
+  }, []);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
   async function deleteLot(lot: LotRemaining) {
     if (!confirm(`ซ่อนล็อต "${lot.lot_number}" ?\nประวัติการขายและการปรับสต็อคจะยังคงอยู่`)) return;
-    const { data: { user } } = await supabase.auth.getUser();
-    await supabase.from("lots").update({ deleted_at: new Date().toISOString() }).eq("id", lot.lot_id);
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "delete", entity_type: "lot",
-      entity_id: lot.lot_id, entity_label: lot.lot_number,
-      before_data: { lot_number: lot.lot_number, remaining_boxes: lot.remaining_boxes },
-    });
+    await fetch(`/api/lots/${lot.lot_id}`, { method: "DELETE" });
     fetchData();
   }
 
   async function lookupAdjustLot() {
     if (!adjLotNum.trim()) return;
-    const { data } = await supabase.from("lot_remaining").select("lot_id, remaining_boxes, product_id").eq("lot_number", adjLotNum.trim()).single();
-    if (!data) { setAdjLotError("ไม่พบล็อตนี้"); setAdjLotId(""); setAdjLotInfo(null); return; }
-    const { data: prod } = await supabase.from("products").select("name").eq("id", data.product_id).single();
-    setAdjLotId(data.lot_id);
-    setAdjLotInfo({ product_name: prod?.name ?? "ไม่ระบุ", remaining: data.remaining_boxes });
+    const res = await fetch(`/api/lots/lookup?lot_number=${encodeURIComponent(adjLotNum.trim())}`);
+    if (!res.ok) { setAdjLotError("ไม่พบล็อตนี้"); setAdjLotId(""); setAdjLotInfo(null); return; }
+    const { lot } = await res.json();
+    if (!lot) { setAdjLotError("ไม่พบล็อตนี้"); setAdjLotId(""); setAdjLotInfo(null); return; }
+    setAdjLotId(lot.lot_id);
+    setAdjLotInfo({ product_name: lot.product_name, remaining: lot.remaining_boxes });
     setAdjLotError(null);
   }
 
@@ -122,18 +105,15 @@ export default function StockClient({ products }: { products: Product[] }) {
     const qty = adjMode === "subtract" ? -amount : amount;
     if (adjLotInfo && adjLotInfo.remaining + qty < 0) return setAdjError(`ไม่สามารถลดได้ เหลือเพียง ${adjLotInfo.remaining} กล่อง`);
     setAdjSaving(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    const { error } = await supabase.from("stock_adjustments").insert({
-      lot_id: adjLotId, quantity: qty, reason: adjReason,
-      note: adjNote.trim() || null, created_by: user?.id,
+    const res = await fetch("/api/stock/adjustments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lot_id: adjLotId, quantity: qty, reason: adjReason, note: adjNote.trim() || null }),
     });
-    if (error) { setAdjError(error.message); setAdjSaving(false); return; }
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "create", entity_type: "stock_adjustment",
-      entity_id: adjLotId, entity_label: adjLotNum,
-      after_data: { lot_number: adjLotNum, quantity: qty, reason: adjReason, note: adjNote },
-    });
+    if (!res.ok) {
+      const { error } = await res.json();
+      setAdjError(error ?? "เกิดข้อผิดพลาด"); setAdjSaving(false); return;
+    }
     setAdjSuccess(`ปรับสต็อค ${adjMode === "add" ? "+" : "-"}${amount} กล่อง สำเร็จ`);
     setAdjQty(""); setAdjNote(""); setAdjLotNum(""); setAdjLotId(""); setAdjLotInfo(null);
     setAdjSaving(false);
@@ -185,7 +165,6 @@ export default function StockClient({ products }: { products: Product[] }) {
     <div className="p-6 max-w-7xl mx-auto">
       <h1 className="text-2xl font-bold text-gray-900 mb-6">สต็อคและล็อต</h1>
 
-      {/* Tabs */}
       <div className="flex gap-1 mb-6 bg-gray-100 rounded-xl p-1 w-fit">
         {(["summary", "lots", "adjust"] as const).map(t => (
           <button key={t} onClick={() => setTab(t)}
@@ -195,7 +174,6 @@ export default function StockClient({ products }: { products: Product[] }) {
         ))}
       </div>
 
-      {/* Summary */}
       {tab === "summary" && (
         <div>
           <div className="flex justify-end mb-3">
@@ -264,7 +242,6 @@ export default function StockClient({ products }: { products: Product[] }) {
         </div>
       )}
 
-      {/* Lots */}
       {tab === "lots" && (
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
           <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-3">
@@ -348,7 +325,6 @@ export default function StockClient({ products }: { products: Product[] }) {
         </div>
       )}
 
-      {/* Adjust stock */}
       {tab === "adjust" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white rounded-xl border border-gray-200 p-6">
@@ -428,7 +404,7 @@ export default function StockClient({ products }: { products: Product[] }) {
                       <div className="text-sm font-semibold text-gray-800">{(a.lot as unknown as { product: { name: string } | null })?.product?.name}</div>
                     </td>
                     <td className="px-4 py-2 text-sm text-gray-600">{ADJUSTMENT_REASONS[a.reason] ?? a.reason}</td>
-                    <td className="px-4 py-2 text-sm text-gray-500 max-w-[120px] truncate">{a.note ?? "—"}</td>
+                    <td className="px-4 py-2 text-sm text-gray-500">{a.note ?? "—"}</td>
                     <td className={`px-4 py-2 text-right text-base font-bold ${a.quantity > 0 ? "text-green-600" : "text-red-600"}`}>
                       {a.quantity > 0 ? "+" : ""}{a.quantity}
                     </td>

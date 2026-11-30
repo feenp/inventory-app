@@ -1,8 +1,7 @@
-import { createClient } from "@/lib/supabase/server";
+import { sql } from "@/lib/db";
 import StockPage from "./StockClient";
 
 export default async function Stock() {
-  const supabase = await createClient();
-  const { data: products } = await supabase.from("products").select("id, name, standard_price").is("deleted_at", null).order("name");
-  return <StockPage products={products ?? []} />;
+  const products = await sql`SELECT id, name, standard_price FROM products WHERE deleted_at IS NULL ORDER BY name`;
+  return <StockPage products={products as { id: string; name: string; standard_price: number | null }[]} />;
 }

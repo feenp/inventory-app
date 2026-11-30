@@ -1,6 +1,5 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { formatBaht, formatDateTH } from "@/lib/utils";
 import { exportAsTableImage, type TableExportCol, todayString } from "@/lib/exportImage";
 import Link from "next/link";
@@ -26,7 +25,6 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
   initialPaid?: string;
   initialSearch?: string;
 }) {
-  const supabase = createClient();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -39,24 +37,16 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
 
   const fetchOrders = useCallback(async () => {
     setLoading(true);
-    let query = supabase
-      .from("orders")
-      .select("id, order_number, order_date, is_paid, bill_company, bill_cash, customer:customers(name), payment_channel:payment_channels(name), order_lines(quantity, unit_price, lot:lots(product:products(name)))")
-      .is("deleted_at", null)
-      .order("order_date", { ascending: false })
-      .order("created_at", { ascending: false })
-      .limit(200);
-
-    if (filterCustomer) query = query.eq("customer_id", filterCustomer);
-    if (filterPaid === "true") query = query.eq("is_paid", true);
-    if (filterPaid === "false") query = query.eq("is_paid", false);
-    if (filterDateFrom) query = query.gte("order_date", filterDateFrom);
-    if (filterDateTo) query = query.lte("order_date", filterDateTo);
-
-    const { data } = await query;
-    setOrders((data as unknown as Order[]) ?? []);
+    const params = new URLSearchParams();
+    if (filterCustomer) params.set("customer_id", filterCustomer);
+    if (filterPaid) params.set("is_paid", filterPaid);
+    if (filterDateFrom) params.set("date_from", filterDateFrom);
+    if (filterDateTo) params.set("date_to", filterDateTo);
+    const res = await fetch(`/api/orders?${params}`);
+    const { orders: data } = await res.json();
+    setOrders(data ?? []);
     setLoading(false);
-  }, [supabase, filterCustomer, filterPaid, filterDateFrom, filterDateTo]);
+  }, [filterCustomer, filterPaid, filterDateFrom, filterDateTo]);
 
   useEffect(() => { fetchOrders(); }, [fetchOrders]);
 
@@ -75,7 +65,6 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
     return true;
   });
 
-  // Product summary computed from currently-filtered orders
   const productSummaryData = (() => {
     const map: Record<string, { boxes: number; baht: number }> = {};
     for (const o of filtered) {
@@ -109,21 +98,18 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
       { key: "baht",  label: "รายได้ (฿)",    align: "right" },
     ];
     const exportRows = productSummaryData.map(p => ({
-      name:  p.name,
-      boxes: p.boxes.toLocaleString(),
-      baht:  `฿${formatBaht(p.baht)}`,
+      name: p.name, boxes: p.boxes.toLocaleString(), baht: `฿${formatBaht(p.baht)}`,
     }));
     const totalBoxes = productSummaryData.reduce((s, p) => s + p.boxes, 0);
-    const totalBaht  = productSummaryData.reduce((s, p) => s + p.baht, 0);
+    const totalBaht = productSummaryData.reduce((s, p) => s + p.baht, 0);
     const dateRange = buildDateRangeLabel();
     await exportAsTableImage({
-      title:        "สรุปยอดตามสินค้า",
-      subtitle:     dateRange || `ส่งออกเมื่อ ${todayString()}`,
-      columns:      cols,
-      rows:         exportRows,
-      footer:       { name: "รวมทั้งหมด", boxes: totalBoxes.toLocaleString(), baht: `฿${formatBaht(totalBaht)}` },
+      title: "สรุปยอดตามสินค้า",
+      subtitle: dateRange || `ส่งออกเมื่อ ${todayString()}`,
+      columns: cols, rows: exportRows,
+      footer: { name: "รวมทั้งหมด", boxes: totalBoxes.toLocaleString(), baht: `฿${formatBaht(totalBaht)}` },
       summaryLines: [`${filtered.length} ออเดอร์ · รายได้รวม ฿${formatBaht(totalBaht)}`],
-      filename:     `สรุปออเดอร์_${todayString()}.png`,
+      filename: `สรุปออเดอร์_${todayString()}.png`,
     });
   }
 
@@ -144,44 +130,36 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
         productQtyMap[name] = (productQtyMap[name] ?? 0) + l.quantity;
       }
       return {
-        order_number: o.order_number,
-        date:         formatDateTH(o.order_date),
-        customer:     o.customer?.name ?? "",
-        products:     Object.entries(productQtyMap).map(([n, q]) => `${n} (${q})`).join(", ") || "-",
-        total:        `฿${formatBaht(total)}`,
-        status:       o.is_paid ? "ชำระแล้ว" : "ค้างชำระ",
+        order_number: o.order_number, date: formatDateTH(o.order_date),
+        customer: o.customer?.name ?? "",
+        products: Object.entries(productQtyMap).map(([n, q]) => `${n} (${q})`).join(", ") || "-",
+        total: `฿${formatBaht(total)}`, status: o.is_paid ? "ชำระแล้ว" : "ค้างชำระ",
       };
     });
     const orderTotal = filtered.reduce((s, o) => s + o.order_lines.reduce((ss, l) => ss + l.quantity * l.unit_price, 0), 0);
-
     const summaryCols: TableExportCol[] = [
       { key: "name",  label: "สินค้า",        align: "left" },
       { key: "boxes", label: "จำนวน (กล่อง)", align: "right" },
       { key: "baht",  label: "รายได้ (฿)",   align: "right" },
     ];
     const summaryRows = productSummaryData.map(p => ({
-      name:  p.name,
-      boxes: p.boxes.toLocaleString(),
-      baht:  `฿${formatBaht(p.baht)}`,
+      name: p.name, boxes: p.boxes.toLocaleString(), baht: `฿${formatBaht(p.baht)}`,
     }));
     const totalBoxes = productSummaryData.reduce((s, p) => s + p.boxes, 0);
-    const totalBaht  = productSummaryData.reduce((s, p) => s + p.baht, 0);
-
+    const totalBaht = productSummaryData.reduce((s, p) => s + p.baht, 0);
     const dateRange = buildDateRangeLabel();
     await exportAsTableImage({
-      title:    "รายการออเดอร์",
+      title: "รายการออเดอร์",
       subtitle: (dateRange || todayString()) + ` · ${filtered.length} ออเดอร์`,
       sections: [
         {
-          columns: orderCols,
-          rows:    orderRows,
-          footer:  { order_number: "รวม", date: "", customer: "", products: "", total: `฿${formatBaht(orderTotal)}`, status: "" },
+          columns: orderCols, rows: orderRows,
+          footer: { order_number: "รวม", date: "", customer: "", products: "", total: `฿${formatBaht(orderTotal)}`, status: "" },
         },
         ...(productSummaryData.length > 0 ? [{
-          label:   "สรุปยอดตามสินค้า",
-          columns: summaryCols,
-          rows:    summaryRows,
-          footer:  { name: "รวมทั้งหมด", boxes: totalBoxes.toLocaleString(), baht: `฿${formatBaht(totalBaht)}` },
+          label: "สรุปยอดตามสินค้า",
+          columns: summaryCols, rows: summaryRows,
+          footer: { name: "รวมทั้งหมด", boxes: totalBoxes.toLocaleString(), baht: `฿${formatBaht(totalBaht)}` },
         }] : []),
       ],
       summaryLines: totalBoxes > 0 ? [`ขายได้ ${totalBoxes.toLocaleString()} กล่อง · รายได้รวม ฿${formatBaht(totalBaht)}`] : [],
@@ -191,7 +169,6 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
 
   return (
     <div>
-      {/* Filters */}
       <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4">
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
           <input placeholder="ค้นหา เลขออเดอร์/ลูกค้า/สินค้า" value={search} onChange={e => setSearch(e.target.value)}
@@ -208,12 +185,10 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
             <option value="false">ค้างชำระ</option>
           </select>
           <div className="flex items-center gap-1">
-            <input type="date" value={filterDateFrom} onChange={e => setFilterDateFrom(e.target.value)}
-              title="ตั้งแต่วันที่"
+            <input type="date" value={filterDateFrom} onChange={e => setFilterDateFrom(e.target.value)} title="ตั้งแต่วันที่"
               className="flex-1 min-w-0 border border-gray-300 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
             <span className="text-gray-400 text-xs shrink-0">–</span>
-            <input type="date" value={filterDateTo} onChange={e => setFilterDateTo(e.target.value)}
-              title="ถึงวันที่"
+            <input type="date" value={filterDateTo} onChange={e => setFilterDateTo(e.target.value)} title="ถึงวันที่"
               className="flex-1 min-w-0 border border-gray-300 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
           </div>
           <button onClick={fetchOrders}
@@ -221,7 +196,6 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
         </div>
       </div>
 
-      {/* Table */}
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-gray-400">กำลังโหลด...</div>
@@ -244,7 +218,6 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
             <tbody className="divide-y divide-gray-100">
               {filtered.map(o => {
                 const total = o.order_lines.reduce((s, l) => s + l.quantity * l.unit_price, 0);
-                // Group by product name, sum quantities
                 const productQtyMap: Record<string, number> = {};
                 for (const l of o.order_lines) {
                   const name = l.lot?.product?.name ?? "ไม่ระบุ";
@@ -283,18 +256,14 @@ export default function OrdersTable({ customers, products, initialPaid, initialS
         {!loading && <div className="px-4 py-2 text-xs text-gray-400 border-t border-gray-100">{filtered.length} ออเดอร์</div>}
       </div>
 
-      {/* Product summary section */}
       {!loading && productSummaryData.length > 0 && (
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden mt-4">
           <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
             <div>
               <div className="font-bold text-gray-900">สรุปยอดตามสินค้า</div>
-              {buildDateRangeLabel() && (
-                <div className="text-xs text-gray-400 mt-0.5">{buildDateRangeLabel()}</div>
-              )}
+              {buildDateRangeLabel() && <div className="text-xs text-gray-400 mt-0.5">{buildDateRangeLabel()}</div>}
             </div>
-            <button
-              onClick={handleExportOrders}
+            <button onClick={handleExportOrders}
               className="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white text-sm font-semibold rounded-lg transition-colors">
               ดาวน์โหลดรูปภาพ
             </button>

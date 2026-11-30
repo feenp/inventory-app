@@ -1,6 +1,5 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { formatDateTH } from "@/lib/utils";
 import type { ChangeHistory } from "@/lib/types";
 
@@ -16,7 +15,6 @@ const ACTION_LABELS: Record<string, { label: string; color: string }> = {
 };
 
 export default function HistoryPage() {
-  const supabase = createClient();
   const [history, setHistory] = useState<ChangeHistory[]>([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<ChangeHistory | null>(null);
@@ -28,21 +26,16 @@ export default function HistoryPage() {
 
   const fetchHistory = useCallback(async () => {
     setLoading(true);
-    let query = supabase
-      .from("change_history")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(200);
-
-    if (filterType) query = query.eq("entity_type", filterType);
-    if (filterAction) query = query.eq("action", filterAction);
-    if (filterDateFrom) query = query.gte("created_at", filterDateFrom);
-    if (filterDateTo) query = query.lte("created_at", filterDateTo + "T23:59:59");
-
-    const { data } = await query;
-    setHistory((data ?? []) as ChangeHistory[]);
+    const params = new URLSearchParams();
+    if (filterType) params.set("entity_type", filterType);
+    if (filterAction) params.set("action", filterAction);
+    if (filterDateFrom) params.set("date_from", filterDateFrom);
+    if (filterDateTo) params.set("date_to", filterDateTo);
+    const res = await fetch(`/api/history?${params}`);
+    const { history: data } = await res.json();
+    setHistory(data ?? []);
     setLoading(false);
-  }, [supabase, filterType, filterAction, filterDateFrom, filterDateTo]);
+  }, [filterType, filterAction, filterDateFrom, filterDateTo]);
 
   useEffect(() => { fetchHistory(); }, [fetchHistory]);
 
@@ -50,7 +43,6 @@ export default function HistoryPage() {
     <div className="p-6 max-w-6xl mx-auto">
       <h1 className="text-2xl font-bold text-gray-800 mb-6">ประวัติการแก้ไข</h1>
 
-      {/* Filters */}
       <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <select value={filterType} onChange={e => setFilterType(e.target.value)}
@@ -73,7 +65,6 @@ export default function HistoryPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* List */}
         <div className="lg:col-span-2 bg-white rounded-xl border border-gray-200 overflow-hidden">
           {loading ? (
             <div className="p-8 text-center text-gray-400">กำลังโหลด...</div>
@@ -116,7 +107,6 @@ export default function HistoryPage() {
           )}
         </div>
 
-        {/* Detail */}
         <div>
           {selected ? (
             <div className="bg-white rounded-xl border border-gray-200 p-5">

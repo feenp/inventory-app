@@ -1,13 +1,11 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { formatBaht, formatDateTH } from "@/lib/utils";
 
 interface Customer { id: string; name: string; created_at: string }
 interface Order { id: string; order_number: string; order_date: string; is_paid: boolean; total: number }
 
 export default function CustomersPage() {
-  const supabase = createClient();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [balances, setBalances] = useState<Record<string, number>>({});
   const [search, setSearch] = useState("");
@@ -19,24 +17,11 @@ export default function CustomersPage() {
   const [ordersLoading, setOrdersLoading] = useState(false);
 
   const fetchCustomers = useCallback(async () => {
-    const { data } = await supabase.from("customers").select("id, name, created_at").is("deleted_at", null).order("name");
-    const customers = (data ?? []) as Customer[];
-    setCustomers(customers);
-
-    // Get unpaid totals per customer
-    const { data: orders } = await supabase
-      .from("orders")
-      .select("customer_id, order_lines(quantity, unit_price)")
-      .eq("is_paid", false)
-      .is("deleted_at", null);
-
-    const bal: Record<string, number> = {};
-    for (const o of orders ?? []) {
-      const t = (o.order_lines as {quantity:number;unit_price:number}[]).reduce((s, l) => s + l.quantity * l.unit_price, 0);
-      bal[o.customer_id] = (bal[o.customer_id] ?? 0) + t;
-    }
-    setBalances(bal);
-  }, [supabase]);
+    const res = await fetch("/api/customers");
+    const { customers: data, balances: bal } = await res.json();
+    setCustomers(data ?? []);
+    setBalances(bal ?? {});
+  }, []);
 
   useEffect(() => { fetchCustomers(); }, [fetchCustomers]);
 
@@ -44,28 +29,23 @@ export default function CustomersPage() {
     setAddError(null);
     if (!newName.trim()) return setAddError("กรุณากรอกชื่อลูกค้า");
     setAdding(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    const { data, error } = await supabase.from("customers").insert({ name: newName.trim() }).select("id").single();
-    if (error) { setAddError("เพิ่มลูกค้าไม่สำเร็จ: " + error.message); setAdding(false); return; }
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "create", entity_type: "customer",
-      entity_id: data.id, entity_label: newName.trim(),
-      after_data: { name: newName.trim() },
+    const res = await fetch("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newName.trim() }),
     });
+    if (!res.ok) {
+      const { error } = await res.json();
+      setAddError("เพิ่มลูกค้าไม่สำเร็จ: " + error);
+      setAdding(false);
+      return;
+    }
     setNewName(""); setAdding(false); fetchCustomers();
   }
 
   async function deleteCustomer(c: Customer) {
     if (!confirm(`ซ่อนลูกค้า "${c.name}" ?\nประวัติออเดอร์จะยังคงอยู่`)) return;
-    const { data: { user } } = await supabase.auth.getUser();
-    await supabase.from("customers").update({ deleted_at: new Date().toISOString() }).eq("id", c.id);
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "delete", entity_type: "customer",
-      entity_id: c.id, entity_label: c.name,
-      before_data: { name: c.name },
-    });
+    await fetch(`/api/customers/${c.id}`, { method: "DELETE" });
     if (selectedCustomer?.id === c.id) setSelectedCustomer(null);
     fetchCustomers();
   }
@@ -73,17 +53,9 @@ export default function CustomersPage() {
   async function viewCustomer(c: Customer) {
     setSelectedCustomer(c);
     setOrdersLoading(true);
-    const { data } = await supabase
-      .from("orders")
-      .select("id, order_number, order_date, is_paid, order_lines(quantity, unit_price)")
-      .eq("customer_id", c.id)
-      .is("deleted_at", null)
-      .order("order_date", { ascending: false });
-    const orders: Order[] = (data ?? []).map(o => ({
-      id: o.id, order_number: o.order_number, order_date: o.order_date, is_paid: o.is_paid,
-      total: (o.order_lines as {quantity:number;unit_price:number}[]).reduce((s, l) => s + l.quantity * l.unit_price, 0),
-    }));
-    setCustomerOrders(orders);
+    const res = await fetch(`/api/customers/${c.id}/orders`);
+    const { orders } = await res.json();
+    setCustomerOrders(orders ?? []);
     setOrdersLoading(false);
   }
 

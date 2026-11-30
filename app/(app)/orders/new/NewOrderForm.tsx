@@ -1,7 +1,6 @@
 "use client";
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { formatBaht, getYearMonthKey, makeOrderNumber } from "@/lib/utils";
 
 interface Customer { id: string; name: string }
@@ -32,7 +31,6 @@ function newLine(): OrderLine {
   return { id: crypto.randomUUID(), lot_number: "", quantity: "", unit_price: "", is_price_adjusted: false };
 }
 
-
 export default function NewOrderForm({ customers, paymentChannels, editOrder }: {
   customers: Customer[];
   paymentChannels: PaymentChannel[];
@@ -50,7 +48,6 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
   };
 }) {
   const router = useRouter();
-  const supabase = createClient();
   const isEdit = !!editOrder;
 
   const today = new Date().toISOString().slice(0, 10);
@@ -85,46 +82,22 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
   const [saveError, setSaveError] = useState<string | null>(null);
   const [previewOrderNumber, setPreviewOrderNumber] = useState<string | null>(null);
 
-  // All available lots for typeahead
   const [allLots, setAllLots] = useState<LotOption[]>([]);
   const [dropdownState, setDropdownState] = useState<Record<string, { open: boolean; index: number }>>({});
 
   useEffect(() => {
-    async function loadLots() {
-      const { data } = await supabase
-        .from("lot_remaining")
-        .select("lot_id, lot_number, product_id, remaining_boxes, deleted_at")
-        .is("deleted_at", null)
-        .gt("remaining_boxes", 0);
-      if (!data) return;
-      const productIds = [...new Set(data.map(l => l.product_id))];
-      const { data: prods } = await supabase.from("products").select("id, name, standard_price").in("id", productIds);
-      const prodMap: Record<string, { name: string; standard_price: number | null }> = {};
-      for (const p of prods ?? []) prodMap[p.id] = { name: p.name, standard_price: p.standard_price };
-      setAllLots(data.map(l => ({
-        lot_id: l.lot_id,
-        lot_number: l.lot_number,
-        product_id: l.product_id,
-        remaining_boxes: l.remaining_boxes,
-        product_name: prodMap[l.product_id]?.name ?? "ไม่ระบุ",
-        standard_price: prodMap[l.product_id]?.standard_price ?? null,
-      })));
-    }
-    loadLots();
-  }, [supabase]);
+    fetch("/api/lots/remaining")
+      .then(r => r.json())
+      .then(({ lots }) => setAllLots(lots ?? []));
+  }, []);
 
   useEffect(() => {
     if (isEdit) return;
-    async function fetchPreview() {
-      const ymKey = getYearMonthKey(orderDate);
-      const { count } = await supabase
-        .from("orders")
-        .select("*", { count: "exact", head: true })
-        .like("order_number", `${ymKey}-%`);
-      setPreviewOrderNumber(makeOrderNumber(ymKey, (count ?? 0) + 1));
-    }
-    fetchPreview();
-  }, [orderDate, supabase, isEdit]);
+    const ymKey = getYearMonthKey(orderDate);
+    fetch(`/api/orders/count?pattern=${encodeURIComponent(ymKey + "-%")}`)
+      .then(r => r.json())
+      .then(({ count }) => setPreviewOrderNumber(makeOrderNumber(ymKey, (count ?? 0) + 1)));
+  }, [orderDate, isEdit]);
 
   function getFilteredLots(lineId: string, typed: string): LotOption[] {
     if (!typed.trim()) return [];
@@ -209,20 +182,11 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
   function resetForm() {
     const freshToday = new Date().toISOString().slice(0, 10);
     setOrderDate(freshToday);
-    setCustomerId("");
-    setCustomerSearch("");
-    setCustomerDropOpen(false);
-    setCustomerDropIndex(-1);
-    setNewCustomerName("");
-    setShowNewCustomer(false);
-    setIsPaid(false);
-    setPaymentChannelId("");
-    setBillCompany(false);
-    setBillCash(false);
-    setNote("");
-    setLines([newLine()]);
-    setDropdownState({});
-    setSaveError(null);
+    setCustomerId(""); setCustomerSearch(""); setCustomerDropOpen(false); setCustomerDropIndex(-1);
+    setNewCustomerName(""); setShowNewCustomer(false);
+    setIsPaid(false); setPaymentChannelId("");
+    setBillCompany(false); setBillCash(false); setNote("");
+    setLines([newLine()]); setDropdownState({}); setSaveError(null);
   }
 
   async function handleSave() {
@@ -240,13 +204,19 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
 
     setSaving(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-
       let resolvedCustomerId = customerId;
       if (!customerId && newCustomerName.trim()) {
-        const { data: nc, error: ncErr } = await supabase.from("customers").insert({ name: newCustomerName.trim() }).select("id").single();
-        if (ncErr) throw new Error("เพิ่มลูกค้าใหม่ไม่สำเร็จ: " + ncErr.message);
-        resolvedCustomerId = nc.id;
+        const res = await fetch("/api/customers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: newCustomerName.trim() }),
+        });
+        if (!res.ok) {
+          const { error } = await res.json();
+          throw new Error("เพิ่มลูกค้าใหม่ไม่สำเร็จ: " + (error ?? ""));
+        }
+        const { id } = await res.json();
+        resolvedCustomerId = id;
       }
 
       const linePayloads = lines.map(l => ({
@@ -257,54 +227,55 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
       }));
 
       if (isEdit && editOrder) {
-        // Delete old lines and insert new ones
-        await supabase.from("order_lines").delete().eq("order_id", editOrder.id);
-        const { error: linesErr } = await supabase.from("order_lines").insert(linePayloads.map(l => ({ ...l, order_id: editOrder.id })));
-        if (linesErr) throw new Error("บันทึกรายการสินค้าไม่สำเร็จ: " + linesErr.message);
-        const { error: orderErr } = await supabase.from("orders").update({
-          order_date: orderDate,
-          customer_id: resolvedCustomerId,
-          is_paid: isPaid,
-          payment_channel_id: isPaid ? paymentChannelId : null,
-          bill_company: billCompany,
-          bill_cash: billCash,
-          note: note.trim() || null,
-        }).eq("id", editOrder.id);
-        if (orderErr) throw new Error("บันทึกออเดอร์ไม่สำเร็จ: " + orderErr.message);
-        await supabase.from("change_history").insert({
-          user_id: user?.id, user_email: user?.email,
-          action: "edit", entity_type: "order",
-          entity_id: editOrder.id, entity_label: editOrder.order_number,
-          after_data: { date: orderDate, customerId: resolvedCustomerId, lines: linePayloads, isPaid, billCompany, billCash },
+        const linesRes = await fetch(`/api/orders/${editOrder.id}/lines`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lines: linePayloads }),
         });
+        if (!linesRes.ok) {
+          const { error } = await linesRes.json();
+          throw new Error("บันทึกรายการสินค้าไม่สำเร็จ: " + (error ?? ""));
+        }
+        const orderRes = await fetch(`/api/orders/${editOrder.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            order_date: orderDate,
+            customer_id: resolvedCustomerId,
+            is_paid: isPaid,
+            payment_channel_id: isPaid ? paymentChannelId : null,
+            bill_company: billCompany,
+            bill_cash: billCash,
+            note: note.trim() || null,
+          }),
+        });
+        if (!orderRes.ok) {
+          const { error } = await orderRes.json();
+          throw new Error("บันทึกออเดอร์ไม่สำเร็จ: " + (error ?? ""));
+        }
         router.push(`/orders/${editOrder.id}`);
       } else {
-        const ymKey = getYearMonthKey(orderDate);
-        const { count } = await supabase.from("orders").select("*", { count: "exact", head: true }).like("order_number", `${ymKey}-%`);
-        const seq = (count ?? 0) + 1;
-        const orderNumber = makeOrderNumber(ymKey, seq);
-        const { data: order, error: orderErr } = await supabase.from("orders").insert({
-          order_number: orderNumber,
-          order_date: orderDate,
-          customer_id: resolvedCustomerId,
-          is_paid: isPaid,
-          payment_channel_id: isPaid ? paymentChannelId : null,
-          bill_company: billCompany,
-          bill_cash: billCash,
-          note: note.trim() || null,
-          created_by: user?.id,
-        }).select("id").single();
-        if (orderErr) throw new Error("บันทึกออเดอร์ไม่สำเร็จ: " + orderErr.message);
-        const { error: linesErr } = await supabase.from("order_lines").insert(linePayloads.map(l => ({ ...l, order_id: order.id })));
-        if (linesErr) throw new Error("บันทึกรายการสินค้าไม่สำเร็จ: " + linesErr.message);
-        await supabase.from("change_history").insert({
-          user_id: user?.id, user_email: user?.email,
-          action: "create", entity_type: "order",
-          entity_id: order.id, entity_label: orderNumber,
-          after_data: { orderNumber, date: orderDate, customerId: resolvedCustomerId, lines: linePayloads, isPaid, billCompany, billCash },
+        const orderRes = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            order_date: orderDate,
+            customer_id: resolvedCustomerId,
+            is_paid: isPaid,
+            payment_channel_id: isPaid ? paymentChannelId : null,
+            bill_company: billCompany,
+            bill_cash: billCash,
+            note: note.trim() || null,
+            lines: linePayloads,
+          }),
         });
+        if (!orderRes.ok) {
+          const { error } = await orderRes.json();
+          throw new Error("บันทึกออเดอร์ไม่สำเร็จ: " + (error ?? ""));
+        }
+        const { id } = await orderRes.json();
         resetForm();
-        router.push(`/orders/${order.id}`);
+        router.push(`/orders/${id}`);
       }
     } catch (e: unknown) {
       setSaveError(e instanceof Error ? e.message : "เกิดข้อผิดพลาด กรุณาลองใหม่");
@@ -324,7 +295,6 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
         )}
       </div>
 
-      {/* Header info */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 mb-5">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
@@ -339,50 +309,31 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
                 <div className="relative flex-1">
                   <input
                     value={customerSearch}
-                    onChange={e => {
-                      setCustomerSearch(e.target.value);
-                      setCustomerId("");
-                      setCustomerDropOpen(true);
-                      setCustomerDropIndex(-1);
-                    }}
+                    onChange={e => { setCustomerSearch(e.target.value); setCustomerId(""); setCustomerDropOpen(true); setCustomerDropIndex(-1); }}
                     onFocus={() => setCustomerDropOpen(true)}
                     onBlur={() => setTimeout(() => setCustomerDropOpen(false), 150)}
                     onKeyDown={e => {
-                      const matches = customers.filter(c =>
-                        c.name.toLowerCase().includes(customerSearch.toLowerCase())
-                      );
-                      if (e.key === "ArrowDown") {
-                        e.preventDefault();
-                        setCustomerDropIndex(i => Math.min(i + 1, matches.length - 1));
-                      } else if (e.key === "ArrowUp") {
-                        e.preventDefault();
-                        setCustomerDropIndex(i => Math.max(i - 1, 0));
-                      } else if (e.key === "Enter" && customerDropIndex >= 0) {
+                      const matches = customers.filter(c => c.name.toLowerCase().includes(customerSearch.toLowerCase()));
+                      if (e.key === "ArrowDown") { e.preventDefault(); setCustomerDropIndex(i => Math.min(i + 1, matches.length - 1)); }
+                      else if (e.key === "ArrowUp") { e.preventDefault(); setCustomerDropIndex(i => Math.max(i - 1, 0)); }
+                      else if (e.key === "Enter" && customerDropIndex >= 0) {
                         e.preventDefault();
                         const c = matches[customerDropIndex];
-                        setCustomerId(c.id);
-                        setCustomerSearch(c.name);
-                        setCustomerDropOpen(false);
-                        setCustomerDropIndex(-1);
-                      } else if (e.key === "Escape") {
-                        setCustomerDropOpen(false);
-                      }
+                        setCustomerId(c.id); setCustomerSearch(c.name); setCustomerDropOpen(false); setCustomerDropIndex(-1);
+                      } else if (e.key === "Escape") { setCustomerDropOpen(false); }
                     }}
                     placeholder="พิมพ์เพื่อค้นหาลูกค้า..."
                     className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 ${customerId ? "border-blue-400 bg-blue-50" : "border-gray-300"}`}
                   />
                   {customerId && (
-                    <button
-                      type="button"
-                      onClick={() => { setCustomerId(""); setCustomerSearch(""); setCustomerDropOpen(true); }}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-lg leading-none"
-                    >×</button>
+                    <button type="button" onClick={() => { setCustomerId(""); setCustomerSearch(""); setCustomerDropOpen(true); }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-lg leading-none">×</button>
                   )}
-                  {customerDropOpen && customerSearch && (() => {
-                    const matches = customers.filter(c =>
-                      c.name.toLowerCase().includes(customerSearch.toLowerCase())
-                    );
-                    if (matches.length === 0) return (
+                  {customerDropOpen && (() => {
+                    const matches = customerSearch
+                      ? customers.filter(c => c.name.toLowerCase().includes(customerSearch.toLowerCase()))
+                      : customers;
+                    if (customerSearch && matches.length === 0) return (
                       <div className="absolute z-20 left-0 right-0 top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg px-3 py-2 text-xs text-gray-400">
                         ไม่พบลูกค้า
                       </div>
@@ -390,36 +341,8 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
                     return (
                       <div className="absolute z-20 left-0 right-0 top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto">
                         {matches.map((c, i) => (
-                          <div
-                            key={c.id}
-                            onMouseDown={() => {
-                              setCustomerId(c.id);
-                              setCustomerSearch(c.name);
-                              setCustomerDropOpen(false);
-                              setCustomerDropIndex(-1);
-                            }}
-                            className={`px-3 py-2 text-sm cursor-pointer ${i === customerDropIndex ? "bg-blue-50 text-blue-700 font-medium" : "hover:bg-gray-50 text-gray-800"}`}
-                          >
-                            {c.name}
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                  {customerDropOpen && !customerSearch && (() => {
-                    return (
-                      <div className="absolute z-20 left-0 right-0 top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto">
-                        {customers.map((c, i) => (
-                          <div
-                            key={c.id}
-                            onMouseDown={() => {
-                              setCustomerId(c.id);
-                              setCustomerSearch(c.name);
-                              setCustomerDropOpen(false);
-                              setCustomerDropIndex(-1);
-                            }}
-                            className={`px-3 py-2 text-sm cursor-pointer ${i === customerDropIndex ? "bg-blue-50 text-blue-700 font-medium" : "hover:bg-gray-50 text-gray-800"}`}
-                          >
+                          <div key={c.id} onMouseDown={() => { setCustomerId(c.id); setCustomerSearch(c.name); setCustomerDropOpen(false); setCustomerDropIndex(-1); }}
+                            className={`px-3 py-2 text-sm cursor-pointer ${i === customerDropIndex ? "bg-blue-50 text-blue-700 font-medium" : "hover:bg-gray-50 text-gray-800"}`}>
                             {c.name}
                           </div>
                         ))}
@@ -442,7 +365,6 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
         </div>
       </div>
 
-      {/* Order lines */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 mb-5">
         <h2 className="font-semibold text-gray-700 mb-3">รายการสินค้า</h2>
         <div className="space-y-3">
@@ -455,7 +377,6 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
                 <div className="flex items-start gap-2">
                   <span className="text-xs text-gray-400 mt-3 w-5 text-right shrink-0">{idx + 1}</span>
                   <div className="flex-1 grid grid-cols-1 sm:grid-cols-4 gap-2">
-                    {/* Lot number with typeahead */}
                     <div className="relative">
                       <label className="text-xs text-gray-500">เลขล็อต</label>
                       <input
@@ -470,11 +391,8 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
                       {ds?.open && matches.length > 0 && (
                         <div className="absolute z-20 left-0 right-0 top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto">
                           {matches.map((lot, i) => (
-                            <div
-                              key={lot.lot_id}
-                              onMouseDown={() => selectLot(line.id, lot)}
-                              className={`px-3 py-2 text-xs cursor-pointer flex items-center justify-between gap-2 ${i === ds.index ? "bg-blue-50 text-blue-700" : "hover:bg-gray-50"}`}
-                            >
+                            <div key={lot.lot_id} onMouseDown={() => selectLot(line.id, lot)}
+                              className={`px-3 py-2 text-xs cursor-pointer flex items-center justify-between gap-2 ${i === ds.index ? "bg-blue-50 text-blue-700" : "hover:bg-gray-50"}`}>
                               <span className="font-mono">{lot.lot_number}</span>
                               <span className="text-gray-500 truncate">{lot.product_name}</span>
                               <span className="shrink-0 text-green-600">เหลือ {lot.remaining_boxes}</span>
@@ -488,32 +406,20 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
                         </div>
                       )}
                     </div>
-
-                    {/* Product info */}
                     <div>
                       <label className="text-xs text-gray-500">สินค้า</label>
                       <div className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm bg-white min-h-[34px] flex items-center">
-                        {line.product_name ? (
-                          <span className="text-gray-700">{line.product_name}</span>
-                        ) : (
-                          <span className="text-gray-400 text-xs">เลือกล็อต</span>
-                        )}
+                        {line.product_name ? <span className="text-gray-700">{line.product_name}</span> : <span className="text-gray-400 text-xs">เลือกล็อต</span>}
                       </div>
                     </div>
-
-                    {/* Quantity */}
                     <div>
                       <label className="text-xs text-gray-500">
                         จำนวน (กล่อง)
-                        {line.remaining_boxes != null && (
-                          <span className="ml-1 text-gray-400">เหลือ {line.remaining_boxes}</span>
-                        )}
+                        {line.remaining_boxes != null && <span className="ml-1 text-gray-400">เหลือ {line.remaining_boxes}</span>}
                       </label>
                       <input type="number" min={1} value={line.quantity} onChange={e => updateLine(line.id, "quantity", e.target.value)}
                         className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
                     </div>
-
-                    {/* Price */}
                     <div>
                       <label className="text-xs text-gray-500">
                         ราคา/กล่อง
@@ -527,23 +433,17 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
                   </div>
                   <button onClick={() => removeLine(line.id)} className="text-gray-300 hover:text-red-500 mt-2 text-lg shrink-0">×</button>
                 </div>
-                {(line.error || qtyErr) && (
-                  <div className="ml-7 mt-1 text-xs text-red-600">{line.error ?? qtyErr}</div>
-                )}
+                {(line.error || qtyErr) && <div className="ml-7 mt-1 text-xs text-red-600">{line.error ?? qtyErr}</div>}
                 {!line.error && !qtyErr && line.lot_id && line.quantity && line.unit_price && (
-                  <div className="ml-7 mt-1 text-xs text-gray-400">
-                    รวม ฿{formatBaht(parseInt(line.quantity) * parseFloat(line.unit_price))}
-                  </div>
+                  <div className="ml-7 mt-1 text-xs text-gray-400">รวม ฿{formatBaht(parseInt(line.quantity) * parseFloat(line.unit_price))}</div>
                 )}
               </div>
             );
           })}
         </div>
-        <button onClick={() => setLines(prev => [...prev, newLine()])}
-          className="mt-3 text-sm text-blue-600 hover:text-blue-800">+ เพิ่มรายการ</button>
+        <button onClick={() => setLines(prev => [...prev, newLine()])} className="mt-3 text-sm text-blue-600 hover:text-blue-800">+ เพิ่มรายการ</button>
       </div>
 
-      {/* Payment & bill type */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 mb-5">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-3">

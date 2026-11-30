@@ -1,34 +1,20 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
-/**
- * Fetches {product_id → sort_order} map.
- * Returns {} gracefully if the sort_order column doesn't exist yet (migration not run).
- */
-export async function fetchProductSortById(supabase: any): Promise<Record<string, number>> {
-  const { data, error } = await supabase
-    .from("products")
-    .select("id, sort_order")
-    .is("deleted_at", null);
-  if (error || !data) return {};
+/** Builds {product_id → sort_order} map from a products array. */
+export function buildSortMapById(
+  products: { id: string; sort_order?: number | null }[]
+): Record<string, number> {
   const map: Record<string, number> = {};
-  for (const p of data as { id: string; sort_order: number | null }[]) {
+  for (const p of products) {
     if (p.sort_order != null) map[p.id] = p.sort_order;
   }
   return map;
 }
 
-/**
- * Fetches {product_name → sort_order} map.
- * Returns {} gracefully if the sort_order column doesn't exist yet.
- */
-export async function fetchProductSortByName(supabase: any): Promise<Record<string, number>> {
-  const { data, error } = await supabase
-    .from("products")
-    .select("name, sort_order")
-    .is("deleted_at", null);
-  if (error || !data) return {};
+/** Builds {product_name → sort_order} map from a products array. */
+export function buildSortMapByName(
+  products: { name: string; sort_order?: number | null }[]
+): Record<string, number> {
   const map: Record<string, number> = {};
-  for (const p of data as { name: string; sort_order: number | null }[]) {
+  for (const p of products) {
     if (p.sort_order != null) map[p.name] = p.sort_order;
   }
   return map;

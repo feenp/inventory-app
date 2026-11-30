@@ -1,7 +1,6 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { formatBaht, formatDateTH } from "@/lib/utils";
 
 interface OrderLine {
@@ -33,7 +32,6 @@ export default function OrderDetail({ order, paymentChannels, customers }: {
   customers: { id: string; name: string }[];
 }) {
   const router = useRouter();
-  const supabase = createClient();
 
   const [isPaid, setIsPaid] = useState(order.is_paid);
   const [paymentChannelId, setPaymentChannelId] = useState(order.payment_channel_id ?? "");
@@ -51,21 +49,21 @@ export default function OrderDetail({ order, paymentChannels, customers }: {
   async function handleSavePayment() {
     if (isPaid && !paymentChannelId) return setError("กรุณาเลือกช่องทางการชำระเงิน");
     setSaving(true); setError(null);
-    const { data: { user } } = await supabase.auth.getUser();
-    const before = { is_paid: order.is_paid, payment_channel_id: order.payment_channel_id, note: order.note };
-    const { error: e } = await supabase.from("orders").update({
-      is_paid: isPaid,
-      payment_channel_id: isPaid ? paymentChannelId : null,
-      note: note.trim() || null,
-    }).eq("id", order.id);
-    if (e) { setError(e.message); setSaving(false); return; }
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "edit", entity_type: "order",
-      entity_id: order.id, entity_label: order.order_number,
-      before_data: before,
-      after_data: { is_paid: isPaid, payment_channel_id: isPaid ? paymentChannelId : null, note: note.trim() || null },
+    const res = await fetch(`/api/orders/${order.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        is_paid: isPaid,
+        payment_channel_id: isPaid ? paymentChannelId : null,
+        note: note.trim() || null,
+      }),
     });
+    if (!res.ok) {
+      const { error: e } = await res.json();
+      setError(e ?? "เกิดข้อผิดพลาด");
+      setSaving(false);
+      return;
+    }
     setSaving(false);
     router.refresh();
   }
@@ -73,23 +71,17 @@ export default function OrderDetail({ order, paymentChannels, customers }: {
   async function handleDelete() {
     if (returnStockOnDelete === null) return setError("กรุณาเลือกว่าจะคืนสต็อคหรือไม่");
     setDeleting(true); setError(null);
-    const { data: { user } } = await supabase.auth.getUser();
-
-    if (returnStockOnDelete) {
-      // Stock is returned automatically because order is soft-deleted and view excludes deleted orders
-    }
-
-    const { error: e } = await supabase.from("orders").update({ deleted_at: new Date().toISOString() }).eq("id", order.id);
-    if (e) { setError(e.message); setDeleting(false); return; }
-
-    await supabase.from("change_history").insert({
-      user_id: user?.id, user_email: user?.email,
-      action: "delete", entity_type: "order",
-      entity_id: order.id, entity_label: order.order_number,
-      before_data: { order_number: order.order_number, is_paid: order.is_paid },
-      extra: { return_stock: returnStockOnDelete },
+    const res = await fetch(`/api/orders/${order.id}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ return_stock: returnStockOnDelete }),
     });
-
+    if (!res.ok) {
+      const { error: e } = await res.json();
+      setError(e ?? "เกิดข้อผิดพลาด");
+      setDeleting(false);
+      return;
+    }
     router.push("/orders");
   }
 
@@ -106,7 +98,6 @@ export default function OrderDetail({ order, paymentChannels, customers }: {
         </a>
       </div>
 
-      {/* Info */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 mb-5">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
           <div><div className="text-gray-400 text-xs mb-1">วันที่</div><div className="font-medium">{formatDateTH(order.order_date)}</div></div>
@@ -124,7 +115,6 @@ export default function OrderDetail({ order, paymentChannels, customers }: {
         </div>
       </div>
 
-      {/* Lines */}
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden mb-5">
         <table className="w-full text-sm">
           <thead className="bg-gray-50 text-gray-500 text-xs">
@@ -166,7 +156,6 @@ export default function OrderDetail({ order, paymentChannels, customers }: {
         </table>
       </div>
 
-      {/* Edit payment/note */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 mb-5">
         <h2 className="font-semibold text-gray-700 mb-4">แก้ไขการชำระ / หมายเหตุ</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -198,7 +187,6 @@ export default function OrderDetail({ order, paymentChannels, customers }: {
         </div>
       </div>
 
-      {/* Delete */}
       <div className="bg-white rounded-xl border border-red-100 p-5">
         <h2 className="font-semibold text-red-600 mb-2">ลบออเดอร์</h2>
         {!showDeleteConfirm ? (
