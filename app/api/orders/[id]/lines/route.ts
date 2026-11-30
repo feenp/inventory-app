@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 import { sql } from "@/lib/db";
 
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  await connection();
   const { id } = await params;
   const { lines } = await request.json();
 

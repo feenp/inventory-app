@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 import { sql } from "@/lib/db";
 
 export async function GET(request: Request) {
+  await connection();
   const { searchParams } = new URL(request.url);
   const year = parseInt(searchParams.get("year") ?? "0");
   const month = parseInt(searchParams.get("month") ?? "0"); // 0-indexed

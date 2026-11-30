@@ -1,7 +1,9 @@
+import { connection } from "next/server";
 import { sql } from "@/lib/db";
 import NewOrderForm from "./NewOrderForm";
 
 export default async function NewOrderPage() {
+  await connection();
   const [customers, products, paymentChannels] = await Promise.all([
     sql`SELECT id, name FROM customers WHERE deleted_at IS NULL ORDER BY name`,
     sql`SELECT id, name, standard_price FROM products WHERE deleted_at IS NULL ORDER BY name`,

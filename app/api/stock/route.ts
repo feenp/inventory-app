@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 import { sql } from "@/lib/db";
 
 export async function GET() {
+  await connection();
   const [productStock, lots, recentAdjustments] = await Promise.all([
     sql`
       SELECT product_id, name, low_stock_threshold, total_remaining, sort_order

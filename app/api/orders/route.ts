@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 import { sql } from "@/lib/db";
 
 export async function GET(request: Request) {
+  await connection();
   const { searchParams } = new URL(request.url);
   const customerId = searchParams.get("customer_id");
   const isPaid = searchParams.get("is_paid");
@@ -63,6 +64,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  await connection();
   const body = await request.json();
   const {
     order_number, order_date, customer_id, is_paid,

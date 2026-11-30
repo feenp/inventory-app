@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 
 export async function POST() {
+  await connection();
   const res = NextResponse.json({ ok: true });
   res.cookies.set("auth_token", "", {
     httpOnly: true,

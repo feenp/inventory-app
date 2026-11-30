@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import { sql } from "@/lib/db";
 import OrdersTable from "./OrdersTable";
 
@@ -6,6 +7,7 @@ export default async function OrdersPage({
 }: {
   searchParams: Promise<Record<string, string | undefined>>;
 }) {
+  await connection();
   const params = await searchParams;
 
   const [customers, products] = await Promise.all([

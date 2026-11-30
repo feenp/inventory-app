@@ -1,9 +1,11 @@
+import { connection } from "next/server";
 import { sql } from "@/lib/db";
 import { formatBaht, formatDateTH } from "@/lib/utils";
 import { buildSortMapById, sortByProductId } from "@/lib/productOrder";
 import Link from "next/link";
 
 export default async function DashboardPage() {
+  await connection();
   const today = new Date();
   const todayStr = today.toISOString().slice(0, 10);
   const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10);

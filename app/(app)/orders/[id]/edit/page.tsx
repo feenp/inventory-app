@@ -1,8 +1,10 @@
+import { connection } from "next/server";
 import { sql } from "@/lib/db";
 import { notFound } from "next/navigation";
 import NewOrderForm from "../../new/NewOrderForm";
 
 export default async function EditOrderPage({ params }: { params: Promise<{ id: string }> }) {
+  await connection();
   const { id } = await params;
 
   const [orders, customers, paymentChannels, lotRemainingRows] = await Promise.all([

@@ -1,8 +1,10 @@
+import { connection } from "next/server";
 import { sql } from "@/lib/db";
 import { notFound } from "next/navigation";
 import OrderDetail from "./OrderDetail";
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  await connection();
   const { id } = await params;
 
   const [orders, paymentChannels, customers] = await Promise.all([

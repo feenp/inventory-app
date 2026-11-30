@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 import { sql } from "@/lib/db";
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  await connection();
   const { id } = await params;
 
   const existing = await sql`SELECT name FROM customers WHERE id = ${id} AND deleted_at IS NULL`;

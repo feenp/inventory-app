@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 
 export async function POST(request: Request) {
+  await connection();
   const { password } = await request.json();
 
   if (password !== process.env.SIMPLE_PASSWORD) {

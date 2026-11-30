@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 import { sql } from "@/lib/db";
 
 export async function GET(request: Request) {
+  await connection();
   const { searchParams } = new URL(request.url);
   const dateFrom = searchParams.get("date_from");
   const dateTo = searchParams.get("date_to");
@@ -16,6 +17,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  await connection();
   const { lot_id, quantity, reason, note } = await request.json();
 
   if (!lot_id || quantity === undefined || !reason) {

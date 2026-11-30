@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, connection } from "next/server";
 import { sql } from "@/lib/db";
 
 function nextDayISO(dateStr: string): string {
@@ -14,6 +14,7 @@ function prevDay(dateStr: string): string {
 }
 
 export async function GET(request: Request) {
+  await connection();
   const { searchParams } = new URL(request.url);
   const date = searchParams.get("date");
   const isToday = searchParams.get("is_today") === "true";
