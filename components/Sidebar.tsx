@@ -1,8 +1,6 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
-import type { User } from "@supabase/supabase-js";
 import { cn } from "@/lib/utils";
 
 const navItems = [
@@ -18,14 +16,12 @@ const navItems = [
   { href: "/history", label: "ประวัติการแก้ไข", icon: "🕐" },
 ];
 
-export default function Sidebar({ user }: { user: User }) {
+export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = createClient();
 
   async function handleSignOut() {
-    await supabase.auth.signOut();
-    // Invalidate Next.js server-component cache so the new session is fresh
+    await fetch("/api/auth/logout", { method: "POST" });
     router.refresh();
     router.push("/login");
   }
@@ -66,7 +62,6 @@ export default function Sidebar({ user }: { user: User }) {
       </nav>
 
       <div className="p-3 border-t border-gray-100">
-        <div className="text-xs text-gray-400 truncate mb-2 px-1">{user.email}</div>
         <button
           onClick={handleSignOut}
           className="w-full text-left text-xs text-gray-500 hover:text-red-600 px-1 py-1 transition-colors"
