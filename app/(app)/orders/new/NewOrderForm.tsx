@@ -259,6 +259,7 @@ export default function NewOrderForm({ customers, paymentChannels, editOrder }: 
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            order_number: previewOrderNumber,
             order_date: orderDate,
             customer_id: resolvedCustomerId,
             is_paid: isPaid,

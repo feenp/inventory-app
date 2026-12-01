@@ -65,34 +65,43 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   await connection();
-  const body = await request.json();
-  const {
-    order_number, order_date, customer_id, is_paid,
-    payment_channel_id, bill_company, bill_cash, note, lines,
-  } = body;
+  try {
+    const body = await request.json();
+    const {
+      order_number, order_date, customer_id, is_paid,
+      payment_channel_id, bill_company, bill_cash, note, lines,
+    } = body;
 
-  const rows = await sql`
-    INSERT INTO orders (order_number, order_date, customer_id, is_paid, payment_channel_id, bill_company, bill_cash, note)
-    VALUES (${order_number}, ${order_date}, ${customer_id}, ${is_paid},
-            ${payment_channel_id ?? null}, ${bill_company ?? false}, ${bill_cash ?? false}, ${note ?? null})
-    RETURNING id
-  `;
-  const orderId = rows[0].id as string;
+    if (!order_number) return NextResponse.json({ error: "order_number required" }, { status: 400 });
+    if (!order_date) return NextResponse.json({ error: "order_date required" }, { status: 400 });
+    if (!customer_id) return NextResponse.json({ error: "customer_id required" }, { status: 400 });
 
-  if (lines?.length) {
-    await Promise.all(lines.map((l: { lot_id: string; quantity: number; unit_price: number; is_price_adjusted: boolean }) =>
-      sql`
-        INSERT INTO order_lines (order_id, lot_id, quantity, unit_price, is_price_adjusted)
-        VALUES (${orderId}, ${l.lot_id}, ${l.quantity}, ${l.unit_price}, ${l.is_price_adjusted ?? false})
-      `
-    ));
+    const rows = await sql`
+      INSERT INTO orders (order_number, order_date, customer_id, is_paid, payment_channel_id, bill_company, bill_cash, note)
+      VALUES (${order_number}, ${order_date}, ${customer_id}, ${is_paid},
+              ${payment_channel_id ?? null}, ${bill_company ?? false}, ${bill_cash ?? false}, ${note ?? null})
+      RETURNING id
+    `;
+    const orderId = rows[0].id as string;
+
+    if (lines?.length) {
+      await Promise.all(lines.map((l: { lot_id: string; quantity: number; unit_price: number; is_price_adjusted: boolean }) =>
+        sql`
+          INSERT INTO order_lines (order_id, lot_id, quantity, unit_price, is_price_adjusted)
+          VALUES (${orderId}, ${l.lot_id}, ${l.quantity}, ${l.unit_price}, ${l.is_price_adjusted ?? false})
+        `
+      ));
+    }
+
+    await sql`
+      INSERT INTO change_history (user_id, user_email, action, entity_type, entity_id, entity_label, after_data)
+      VALUES (null, null, 'create', 'order', ${orderId}, ${order_number},
+              ${JSON.stringify({ order_number, order_date, customer_id, is_paid, lines })})
+    `;
+
+    return NextResponse.json({ id: orderId, order_number });
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : "Unknown error";
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
-
-  await sql`
-    INSERT INTO change_history (user_id, user_email, action, entity_type, entity_id, entity_label, after_data)
-    VALUES (null, null, 'create', 'order', ${orderId}, ${order_number},
-            ${JSON.stringify({ order_number, order_date, customer_id, is_paid, lines })})
-  `;
-
-  return NextResponse.json({ id: orderId, order_number });
 }
